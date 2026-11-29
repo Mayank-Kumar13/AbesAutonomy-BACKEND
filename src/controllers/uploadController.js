@@ -83,13 +83,19 @@ export const uploadPdfAndCreateNote = async (req, res, next) => {
       return ApiResponse.badRequest(res, 'Invalid filename.');
     }
 
+const withOperationTimeout = (promise, ms, label) =>
+  Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`)), ms)),
+  ]);
+
     // Upload to ImageKit
     let ikResult;
     let finalBuffer = req.file.buffer;
     try {
       const primaryBranch = Array.isArray(parsedBranch) ? parsedBranch[0] : (parsedBranch || 'general');
       const folder = `/notes/${primaryBranch.toLowerCase()}/${req.body.subject.trim().replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-      ikResult = await uploadPdf(finalBuffer, sanitizedFilename, folder);
+      ikResult = await withOperationTimeout(uploadPdf(finalBuffer, sanitizedFilename, folder), 90000, 'ImageKit upload');
     } catch (ikError) {
       console.error('ImageKit upload error:', ikError);
       return ApiResponse.error(res, `ImageKit upload failed: ${ikError.message || 'Please verify configuration.'}`, 502);
@@ -128,11 +134,15 @@ export const uploadPdfAndCreateNote = async (req, res, next) => {
         const destinationPath = ikResult.filePath
           ? ikResult.filePath.replace(/^\/+/, '')
           : `notes/${sanitizedFilename}`;
-        const sbResult = await uploadBuffer(
-          finalBuffer,
-          destinationPath,
-          req.file.mimetype || 'application/pdf',
-          true
+        const sbResult = await withOperationTimeout(
+          uploadBuffer(
+            finalBuffer,
+            destinationPath,
+            req.file.mimetype || 'application/pdf',
+            true
+          ),
+          45000,
+          'Supabase backup upload'
         );
         noteData.supabasePath = sbResult.path;
         noteData.supabaseUrl = sbResult.url;

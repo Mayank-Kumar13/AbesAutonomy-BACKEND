@@ -9,7 +9,7 @@ import { generateToken } from '../middleware/auth.js';
 import { sendOtpEmail } from '../services/emailService.js';
 import env from '../config/env.js';
 import { verifyTurnstileToken } from '../utils/turnstile.js';
-import { validateUserSubscription, validateAndRenewFreePdfQuota } from '../middleware/accessControl.js';
+import { ensureSubscriptionUpToDate, validateAndRenewFreePdfQuota } from '../middleware/accessControl.js';
 import { isMainSuperAdmin } from '../utils/superAdmin.js';
 
 // Captcha has been disabled to prevent server CPU spikes and ensure smooth logins
@@ -279,8 +279,8 @@ export const resendOtp = async (req, res, next) => {
  */
 export const getProfile = async (req, res, next) => {
   try {
-    // Validate subscription status on-the-fly & auto-renew 24h free quota
-    await validateUserSubscription(req.user);
+    // Reconcile pending payments / active subscriptions & auto-renew 24h free quota
+    await ensureSubscriptionUpToDate(req.user, { force: true });
     await validateAndRenewFreePdfQuota(req.user);
 
     const userJson = req.user.toSafeJSON();

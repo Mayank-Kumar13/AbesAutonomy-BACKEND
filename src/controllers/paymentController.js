@@ -9,7 +9,7 @@ import {
   validateCouponForUser,
   CouponError,
 } from '../services/couponService.js';
-import { validateUserSubscription, validateAndRenewFreePdfQuota } from '../middleware/accessControl.js';
+import { ensureSubscriptionUpToDate, validateAndRenewFreePdfQuota } from '../middleware/accessControl.js';
 import { isMainSuperAdmin } from '../utils/superAdmin.js';
 import Payment from '../models/Payment.js';
 import Subscription from '../models/Subscription.js';
@@ -153,7 +153,7 @@ export const webhookHandler = async (req, res) => {
 export const getUserSubscriptionStatus = async (req, res, next) => {
   try {
     const user = req.user;
-    await validateUserSubscription(user);
+    await ensureSubscriptionUpToDate(user, { force: true });
     await validateAndRenewFreePdfQuota(user);
 
     const now = new Date();

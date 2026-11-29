@@ -68,22 +68,60 @@ export const validateAndRenewFreePdfQuota = async (user) => {
  */
 export const validateUserSubscription = async (user) => {
   if (!user) return false;
+  const now = new Date();
 
   if (user.isPremium) {
     // Lifetime subscription never expires
     if (user.premiumPlan === 'premium_lifetime') {
       return true;
     }
-    if (user.premiumExpiryDate && new Date(user.premiumExpiryDate) <= new Date()) {
+    if (user.premiumExpiryDate && new Date(user.premiumExpiryDate) <= now) {
       user.isPremium = false;
       user.premiumStatus = 'EXPIRED';
-      await user.save().catch(() => {});
+      if (typeof user.save === 'function') {
+        await user.save().catch(() => {});
+      }
       return false;
     }
     return true;
   }
 
+  // Self-heal if premiumStatus is ACTIVE with valid future expiry or lifetime plan
+  if (
+    user.premiumStatus === 'ACTIVE' &&
+    (user.premiumPlan === 'premium_lifetime' ||
+      (user.premiumExpiryDate && new Date(user.premiumExpiryDate) > now))
+  ) {
+    user.isPremium = true;
+    if (typeof user.save === 'function') {
+      await user.save().catch(() => {});
+    }
+    return true;
+  }
+
   return false;
+};
+
+/**
+ * Ensures subscription state on `user` reflects DB Subscription docs and any
+ * captured Razorpay orders that haven't yet been verified by client/webhook.
+ */
+export const ensureSubscriptionUpToDate = async (user, options = {}) => {
+  if (!user) return false;
+  if (await validateUserSubscription(user)) return true;
+
+  if (mongoose.connection?.readyState !== 1 || !user._id) {
+    return false;
+  }
+
+  try {
+    const { reconcileUserSubscription } = await import('../services/paymentService.js');
+    await reconcileUserSubscription(user, options);
+  } catch (err) {
+    console.warn('Subscription reconciliation skipped:', err.message);
+  }
+
+  return await validateUserSubscription(user);
 };
 
 /**
@@ -132,8 +170,8 @@ export const evaluateNoteAccess = async (user, note) => {
     };
   }
 
-  // 4. Active Premium Subscription check
-  const isSubActive = await validateUserSubscription(user);
+  // 4. Active Premium Subscription check (self-heals / reconciles pending Razorpay payments if needed)
+  const isSubActive = await ensureSubscriptionUpToDate(user);
   if (isSubActive) {
     return {
       allowed: true,
@@ -272,8 +310,8 @@ export const requirePremium = async (req, res, next) => {
       return next();
     }
 
-    // Check active subscription
-    const isSubActive = await validateUserSubscription(req.user);
+    // Check active subscription (self-heals / reconciles pending Razorpay payments if needed)
+    const isSubActive = await ensureSubscriptionUpToDate(req.user);
     if (isSubActive) {
       return next();
     }

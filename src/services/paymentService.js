@@ -198,7 +198,7 @@ export const createOrder = async (user, planId, couponCode = null) => {
         paymentId: paymentRecord._id,
         payment: paymentRecord,
         subscription,
-        user: updatedUser,
+        user: updatedUser.toSafeJSON ? updatedUser.toSafeJSON() : updatedUser,
       };
     } catch (err) {
       await releaseFreeCouponUsage(reserved._id);
@@ -312,9 +312,233 @@ export const activateOrExtendSubscription = async (
   return { user, subscription: subscriptionRecord, previousState };
 };
 
+const RECONCILE_TTL_MS = 15000;
+const lastReconcileAttemptByUser = new Map();
+
+const syncUserFieldsInPlace = (targetUser, sourceUser) => {
+  if (!targetUser || !sourceUser) return;
+  targetUser.isPremium = Boolean(sourceUser.isPremium);
+  targetUser.premiumPlan = sourceUser.premiumPlan ?? null;
+  targetUser.premiumStartDate = sourceUser.premiumStartDate ?? null;
+  targetUser.premiumExpiryDate = sourceUser.premiumExpiryDate ?? null;
+  targetUser.premiumStatus = sourceUser.premiumStatus || 'NONE';
+};
+
+/**
+ * Atomically marks a pending Payment as captured, records coupon redemption if needed,
+ * and activates/extends the user's Premium subscription once. Safe against concurrent
+ * verify + webhook + reconciliation calls.
+ */
+export const finalizeCapturedPayment = async (
+  payment,
+  { razorpayPaymentId = null, razorpaySignature = null, paymentMethod = 'upi', source = 'payment' } = {}
+) => {
+  const claimedPayment = await Payment.findOneAndUpdate(
+    { _id: payment._id, status: { $ne: 'captured' } },
+    {
+      $set: {
+        status: 'captured',
+        ...(razorpayPaymentId ? { razorpayPaymentId } : {}),
+        ...(razorpaySignature ? { razorpaySignature } : {}),
+        paymentMethod: paymentMethod || 'upi',
+        verifiedAt: new Date(),
+      },
+    },
+    { new: true }
+  );
+
+  const plan = SUBSCRIPTION_PLANS[payment.plan];
+
+  if (!claimedPayment) {
+    let latestUser = await User.findById(payment.userId);
+    let existingSub = await Subscription.findOne({ paymentId: payment._id }).sort({ createdAt: -1 });
+    const now = new Date();
+    const isSubActive = Boolean(
+      latestUser?.isPremium &&
+        (latestUser.premiumPlan === 'premium_lifetime' ||
+          (latestUser.premiumExpiryDate && new Date(latestUser.premiumExpiryDate) > now))
+    );
+
+    if (!existingSub || !isSubActive) {
+      const activated = await activateOrExtendSubscription(
+        payment.userId,
+        payment.plan,
+        payment._id,
+        source
+      );
+      latestUser = activated.user;
+      existingSub = activated.subscription;
+    }
+
+    return {
+      success: true,
+      alreadyProcessed: true,
+      user: latestUser?.toSafeJSON ? latestUser.toSafeJSON() : latestUser,
+      userDoc: latestUser,
+      subscription: existingSub,
+      payment: await Payment.findById(payment._id),
+      plan,
+    };
+  }
+
+  if (claimedPayment.couponId) {
+    await recordCouponRedemption({
+      couponId: claimedPayment.couponId,
+      couponCode: claimedPayment.couponCode,
+      userId: claimedPayment.userId,
+      userName: claimedPayment.userName,
+      userEmail: claimedPayment.userEmail,
+      paymentId: claimedPayment._id,
+      plan: claimedPayment.plan,
+      originalAmountPaise: claimedPayment.originalAmount ?? plan?.amount ?? claimedPayment.amount,
+      discountAmountPaise: claimedPayment.discountAmount || 0,
+      finalAmountPaise: claimedPayment.amount,
+      incrementUsedCount: true,
+    });
+  }
+
+  const { user: updatedUser, subscription } = await activateOrExtendSubscription(
+    claimedPayment.userId,
+    claimedPayment.plan,
+    claimedPayment._id,
+    source
+  );
+
+  const paidRupees = claimedPayment.amount / 100;
+  const couponNote = claimedPayment.couponCode
+    ? ` using coupon ${claimedPayment.couponCode} (saved ₹${(claimedPayment.discountAmount || 0) / 100})`
+    : '';
+  const notifTitle =
+    source === 'webhook'
+      ? 'Webhook: Payment Verified'
+      : source === 'reconciliation'
+      ? 'Auto-Reconciled Premium Payment'
+      : 'New Premium Subscription Purchased';
+
+  await AdminNotification.create({
+    type: 'PAYMENT_SUCCESS',
+    title: notifTitle,
+    message: `${updatedUser?.name || claimedPayment.userName || 'Student'} (${updatedUser?.email || claimedPayment.userEmail}) activated ${plan?.name || claimedPayment.plan} for ₹${paidRupees}${couponNote}.`,
+    userId: claimedPayment.userId,
+    userName: updatedUser?.name || claimedPayment.userName || '',
+    userEmail: updatedUser?.email || claimedPayment.userEmail || '',
+    paymentId: claimedPayment._id,
+    orderId: claimedPayment.razorpayOrderId,
+    amount: paidRupees,
+  }).catch(() => {});
+
+  return {
+    success: true,
+    alreadyProcessed: false,
+    user: updatedUser?.toSafeJSON ? updatedUser.toSafeJSON() : updatedUser,
+    userDoc: updatedUser,
+    subscription,
+    payment: claimedPayment,
+    plan,
+  };
+};
+
+/**
+ * Self-heals desynced User/Subscription state and checks recent pending Razorpay orders
+ * in case mobile UPI / tab closures interrupted frontend /verify before webhook delivery.
+ */
+export const reconcileUserSubscription = async (user, { force = false } = {}) => {
+  if (!user?._id) return false;
+  const now = new Date();
+
+  if (
+    user.isPremium &&
+    (user.premiumPlan === 'premium_lifetime' ||
+      (user.premiumExpiryDate && new Date(user.premiumExpiryDate) > now))
+  ) {
+    return true;
+  }
+
+  // 1. Recover from an active non-revoked Subscription row if User doc fell out of sync
+  const activeSub = await Subscription.findOne({
+    userId: user._id,
+    status: 'active',
+    endDate: { $gt: now },
+  })
+    .sort({ endDate: -1 })
+    .lean();
+
+  if (activeSub) {
+    user.isPremium = true;
+    user.premiumPlan = activeSub.plan;
+    user.premiumStartDate = user.premiumStartDate || activeSub.startDate || now;
+    user.premiumExpiryDate = activeSub.endDate;
+    user.premiumStatus = 'ACTIVE';
+    await User.findByIdAndUpdate(user._id, {
+      $set: {
+        isPremium: true,
+        premiumPlan: activeSub.plan,
+        premiumStartDate: user.premiumStartDate,
+        premiumExpiryDate: activeSub.endDate,
+        premiumStatus: 'ACTIVE',
+      },
+    }).catch(() => {});
+    return true;
+  }
+
+  // 2. Check recent pending ('created') Razorpay orders for captured payments
+  if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) {
+    return false;
+  }
+
+  const uid = String(user._id);
+  const lastCheck = lastReconcileAttemptByUser.get(uid) || 0;
+  if (!force && Date.now() - lastCheck < RECONCILE_TTL_MS) {
+    return false;
+  }
+  lastReconcileAttemptByUser.set(uid, Date.now());
+  if (lastReconcileAttemptByUser.size > 5000) {
+    lastReconcileAttemptByUser.clear();
+  }
+
+  const cutoff = new Date(Date.now() - 72 * 60 * 60 * 1000);
+  const pendingOrders = await Payment.find({
+    userId: user._id,
+    status: 'created',
+    razorpayOrderId: { $exists: true, $ne: '' },
+    createdAt: { $gte: cutoff },
+  })
+    .sort({ createdAt: -1 })
+    .limit(3);
+
+  if (pendingOrders.length === 0) {
+    return false;
+  }
+
+  const razorpay = getRazorpayInstance();
+  for (const pending of pendingOrders) {
+    try {
+      const orderPayments = await razorpay.orders.fetchPayments(pending.razorpayOrderId);
+      const captured = (orderPayments?.items || []).find(
+        (item) =>
+          (item.status === 'captured' || item.status === 'authorized') &&
+          item.amount === pending.amount
+      );
+      if (captured) {
+        const finalized = await finalizeCapturedPayment(pending, {
+          razorpayPaymentId: captured.id,
+          paymentMethod: captured.method || 'upi',
+          source: 'reconciliation',
+        });
+        syncUserFieldsInPlace(user, finalized.userDoc || finalized.user);
+        return Boolean(user.isPremium);
+      }
+    } catch (err) {
+      console.warn(`[ReconcileOrder ${pending.razorpayOrderId}] Check skipped:`, err.message);
+    }
+  }
+
+  return false;
+};
+
 /**
  * Verifies Razorpay payment signature and activates the subscription.
- * Idempotent: safe against repeated verify requests.
+ * Idempotent: safe against repeated or concurrent verify/webhook requests.
  */
 export const verifyPayment = async (user, { razorpay_order_id, razorpay_payment_id, razorpay_signature }) => {
   if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
@@ -342,7 +566,7 @@ export const verifyPayment = async (user, { razorpay_order_id, razorpay_payment_
     throw new Error(`Payment is not in captured status (current: ${paymentDetails.status}).`);
   }
 
-  // 3. Find and update Payment record
+  // 3. Find Payment record
   const payment = await Payment.findOne({ razorpayOrderId: razorpay_order_id });
   if (!payment) {
     throw new Error('Payment record not found for this order.');
@@ -353,74 +577,22 @@ export const verifyPayment = async (user, { razorpay_order_id, razorpay_payment_
     throw new Error('Payment amount does not match order amount.');
   }
 
-  // Idempotency: If already captured, avoid duplicate processing
-  if (payment.status === 'captured') {
-    const existingSub = await Subscription.findOne({ paymentId: payment._id });
-    return {
-      success: true,
-      alreadyProcessed: true,
-      user,
-      subscription: existingSub,
-      payment,
-    };
-  }
-
-  // Update payment status
-  payment.status = 'captured';
-  payment.razorpayPaymentId = razorpay_payment_id;
-  payment.razorpaySignature = razorpay_signature;
-  payment.paymentMethod = paymentDetails.method || 'upi';
-  payment.verifiedAt = new Date();
-  await payment.save();
-
-  if (payment.couponId) {
-    await recordCouponRedemption({
-      couponId: payment.couponId,
-      couponCode: payment.couponCode,
-      userId: user._id,
-      userName: user.name,
-      userEmail: user.email,
-      paymentId: payment._id,
-      plan: payment.plan,
-      originalAmountPaise: payment.originalAmount ?? plan.amount,
-      discountAmountPaise: payment.discountAmount || 0,
-      finalAmountPaise: payment.amount,
-      incrementUsedCount: true,
-    });
-  }
-
-  // 4. Activate or extend subscription
-  const { subscription } = await activateOrExtendSubscription(
-    user._id,
-    payment.plan,
-    payment._id,
-    'payment'
-  );
-
-  const paidRupees = payment.amount / 100;
-  const couponNote = payment.couponCode
-    ? ` using coupon ${payment.couponCode} (saved ₹${(payment.discountAmount || 0) / 100})`
-    : '';
-
-  // 5. Create Admin Notification
-  await AdminNotification.create({
-    type: 'PAYMENT_SUCCESS',
-    title: 'New Premium Subscription Purchased',
-    message: `${user.name} (${user.email}) purchased ${plan.name} for ₹${paidRupees}${couponNote}.`,
-    userId: user._id,
-    userName: user.name,
-    userEmail: user.email,
-    paymentId: payment._id,
-    orderId: payment.razorpayOrderId,
-    amount: paidRupees,
-  }).catch(() => {});
+  // 4. Atomically finalize payment + activate subscription + return fresh User
+  const finalized = await finalizeCapturedPayment(payment, {
+    razorpayPaymentId: razorpay_payment_id,
+    razorpaySignature: razorpay_signature,
+    paymentMethod: paymentDetails.method || 'upi',
+    source: 'payment',
+  });
+  syncUserFieldsInPlace(user, finalized.userDoc || finalized.user);
 
   return {
     success: true,
-    user,
-    subscription,
-    payment,
-    plan,
+    alreadyProcessed: finalized.alreadyProcessed,
+    user: finalized.user,
+    subscription: finalized.subscription,
+    payment: finalized.payment,
+    plan: finalized.plan,
   };
 };
 
@@ -468,44 +640,12 @@ export const processWebhook = async (rawBodyBuffer, signature, eventHeader) => {
 
       if (orderId) {
         const payment = await Payment.findOne({ razorpayOrderId: orderId });
-        if (payment && payment.status !== 'captured') {
-          payment.status = 'captured';
-          payment.razorpayPaymentId = paymentId;
-          payment.paymentMethod = paymentEntity?.method || 'upi';
-          payment.verifiedAt = new Date();
-          await payment.save();
-
-          if (payment.couponId) {
-            await recordCouponRedemption({
-              couponId: payment.couponId,
-              couponCode: payment.couponCode,
-              userId: payment.userId,
-              userName: payment.userName,
-              userEmail: payment.userEmail,
-              paymentId: payment._id,
-              plan: payment.plan,
-              originalAmountPaise: payment.originalAmount ?? payment.amount,
-              discountAmountPaise: payment.discountAmount || 0,
-              finalAmountPaise: payment.amount,
-              incrementUsedCount: true,
-            });
-          }
-
-          await activateOrExtendSubscription(payment.userId, payment.plan, payment._id, 'webhook');
-
-          const user = await User.findById(payment.userId);
-          const plan = SUBSCRIPTION_PLANS[payment.plan];
-          await AdminNotification.create({
-            type: 'PAYMENT_SUCCESS',
-            title: 'Webhook: Payment Verified',
-            message: `${user?.name || 'Student'} completed ${plan?.name || payment.plan} payment of ₹${payment.amount / 100}.`,
-            userId: payment.userId,
-            userName: user?.name || '',
-            userEmail: user?.email || payment.userEmail,
-            paymentId: payment._id,
-            orderId,
-            amount: payment.amount / 100,
-          }).catch(() => {});
+        if (payment) {
+          await finalizeCapturedPayment(payment, {
+            razorpayPaymentId: paymentId,
+            paymentMethod: paymentEntity?.method || 'upi',
+            source: 'webhook',
+          });
         }
       }
     } else if (eventName === 'payment.failed') {

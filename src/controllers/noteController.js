@@ -6,7 +6,7 @@ import { getFilteredNotes, searchNotes } from '../services/noteService.js';
 import { deleteFile } from '../services/imagekitService.js';
 import { downloadBuffer, isSupabaseConfigured, mapImageKitUrlToSupabasePath } from '../services/supabaseStorageService.js';
 import { logAdminActivity } from '../utils/logger.js';
-import { evaluateNoteAccess, recordPdfAccess, validateUserSubscription } from '../middleware/accessControl.js';
+import { evaluateNoteAccess, recordPdfAccess, ensureSubscriptionUpToDate } from '../middleware/accessControl.js';
 import { isMainSuperAdmin } from '../utils/superAdmin.js';
 import fs from 'fs';
 import path from 'path';
@@ -227,7 +227,7 @@ export const downloadNotePdf = async (req, res, next) => {
 
     // 1. PDF Downloads are strictly reserved for Premium members (and Main Super Admin)
     const isSuper = isMainSuperAdmin(req.user);
-    const isPremium = req.user ? await validateUserSubscription(req.user) : false;
+    const isPremium = req.user ? await ensureSubscriptionUpToDate(req.user) : false;
 
     if (!isSuper && !isPremium) {
       return res.status(403).json({
