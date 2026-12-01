@@ -40,6 +40,9 @@ export const createNoteValidation = [
     .optional()
     .isString().withMessage('Each tag must be a string')
     .trim(),
+  body('displayOrder')
+    .optional({ values: 'null' })
+    .isInt({ min: 0 }).withMessage('Display order must be a non-negative integer'),
 ];
 
 export const updateNoteValidation = [
@@ -80,6 +83,26 @@ export const updateNoteValidation = [
   body('tags')
     .optional()
     .isArray().withMessage('Tags must be an array'),
+  body('displayOrder')
+    .optional({ values: 'null' })
+    .isInt({ min: 0 }).withMessage('Display order must be a non-negative integer'),
+];
+
+export const reorderNotesValidation = [
+  body('noteIds')
+    .isArray({ min: 1, max: 500 }).withMessage('noteIds must be a non-empty array of note IDs')
+    .custom((ids) => {
+      if (new Set(ids).size !== ids.length) {
+        throw new Error('noteIds must not contain duplicates');
+      }
+      return true;
+    }),
+  body('noteIds.*')
+    .isMongoId().withMessage('Each note ID must be a valid Mongo ID'),
+  body('subject')
+    .optional()
+    .isString().withMessage('Subject must be a string')
+    .trim(),
 ];
 
 export const listNotesValidation = [

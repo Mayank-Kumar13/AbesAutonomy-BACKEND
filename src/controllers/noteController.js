@@ -2,7 +2,7 @@ import { Readable } from 'stream';
 import { PDFDocument, rgb, degrees, StandardFonts } from 'pdf-lib';
 import Note from '../models/Note.js';
 import ApiResponse from '../utils/ApiResponse.js';
-import { getFilteredNotes, searchNotes } from '../services/noteService.js';
+import { getFilteredNotes, searchNotes, getNextNoteDisplayOrder } from '../services/noteService.js';
 import { deleteFile } from '../services/imagekitService.js';
 import { downloadBuffer, isSupabaseConfigured, mapImageKitUrlToSupabasePath } from '../services/supabaseStorageService.js';
 import { logAdminActivity } from '../utils/logger.js';
@@ -389,15 +389,27 @@ export const createNote = async (req, res, next) => {
       } catch (e) {}
     }
 
+    const parsedYear = parseInt(req.body.year, 10);
+    const parsedSubject = req.body.subject.toUpperCase();
+    const parsedResourceType = req.body.resourceType.toLowerCase();
+    const explicitOrder =
+      req.body.displayOrder !== undefined && req.body.displayOrder !== null
+        ? parseInt(req.body.displayOrder, 10)
+        : await getNextNoteDisplayOrder({
+            subject: parsedSubject,
+            year: parsedYear,
+            resourceType: parsedResourceType,
+          });
+
     const noteData = {
       title: req.body.title,
       description: req.body.description || '',
-      subject: req.body.subject.toUpperCase(),
+      subject: parsedSubject,
       branch: Array.isArray(parsedBranch) 
-        ? parsedBranch.map(b => b.toLowerCase())
+        ? parsedBranch.map(b => b.toLowerCase()) 
         : [(parsedBranch || 'common').toLowerCase()],
-      year: parseInt(req.body.year, 10),
-      resourceType: req.body.resourceType.toLowerCase(),
+      year: parsedYear,
+      resourceType: parsedResourceType,
       pdfUrl: req.body.pdfUrl,
       semester: req.body.semester ? parseInt(req.body.semester, 10) : undefined,
       unit: req.body.unit ? parseInt(req.body.unit, 10) : undefined,
@@ -408,6 +420,7 @@ export const createNote = async (req, res, next) => {
       thumbnailUrl: req.body.thumbnailUrl || '',
       uploadedBy: req.user?._id,
       isPublished: req.user?.role === 'admin',
+      displayOrder: explicitOrder,
     };
 
     const note = await Note.create(noteData);
@@ -440,7 +453,7 @@ export const updateNote = async (req, res, next) => {
       'title', 'description', 'subject', 'branch', 'year',
       'resourceType', 'semester', 'unit', 'university', 'tags',
       'pdfUrl', 'imagekitFileId', 'imagekitFilePath', 'thumbnailUrl',
-      'isPublished',
+      'isPublished', 'displayOrder',
     ];
 
     const updates = {};
@@ -468,6 +481,9 @@ export const updateNote = async (req, res, next) => {
     if (updates.year) updates.year = parseInt(updates.year, 10);
     if (updates.semester) updates.semester = parseInt(updates.semester, 10);
     if (updates.unit) updates.unit = parseInt(updates.unit, 10);
+    if (updates.displayOrder !== undefined && updates.displayOrder !== null) {
+      updates.displayOrder = parseInt(updates.displayOrder, 10);
+    }
 
     const note = await Note.findByIdAndUpdate(
       req.params.id,
@@ -486,6 +502,33 @@ export const updateNote = async (req, res, next) => {
       fileName: note.title
     });
     return ApiResponse.success(res, note, 'Note updated successfully');
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * PUT /api/notes/reorder
+ * Persist custom display order for a list of note containers (admin only).
+ */
+export const reorderNotes = async (req, res, next) => {
+  try {
+    const { noteIds, subject } = req.body;
+    const operations = noteIds.map((id, index) => ({
+      updateOne: {
+        filter: { _id: id },
+        update: { $set: { displayOrder: index } },
+      },
+    }));
+
+    await Note.bulkWrite(operations, { ordered: false });
+
+    await logAdminActivity(req, 'REORDER_NOTES', `Reordered ${noteIds.length} note container(s)`, {
+      role: req.user.role,
+      subject: subject ? String(subject).trim().toUpperCase() : null,
+    });
+
+    return ApiResponse.success(res, { count: noteIds.length }, 'Notes reordered successfully');
   } catch (error) {
     next(error);
   }

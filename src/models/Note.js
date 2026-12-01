@@ -114,6 +114,10 @@ const noteSchema = new mongoose.Schema(
       type: Boolean,
       default: true,
     },
+    displayOrder: {
+      type: Number,
+      default: null,
+    },
   },
   {
     timestamps: true,
@@ -124,8 +128,8 @@ const noteSchema = new mongoose.Schema(
 // Primary compound index for the main filter query
 noteSchema.index({ branch: 1, year: 1, resourceType: 1, subject: 1 });
 
-// Subject + unit lookup
-noteSchema.index({ subject: 1, unit: 1 });
+// Subject + unit + custom display order lookup
+noteSchema.index({ subject: 1, unit: 1, displayOrder: 1 });
 
 // Published filter
 noteSchema.index({ isPublished: 1 });

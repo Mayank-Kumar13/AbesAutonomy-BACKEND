@@ -5,6 +5,7 @@ import {
   getNote,
   createNote,
   updateNote,
+  reorderNotes,
   deleteNote,
   incrementViewCount,
   streamNotePdf,
@@ -16,6 +17,7 @@ import validate from '../middleware/validate.js';
 import {
   createNoteValidation,
   updateNoteValidation,
+  reorderNotesValidation,
   listNotesValidation,
   searchNotesValidation,
   noteIdValidation,
@@ -28,13 +30,16 @@ const router = Router();
 // Search must come BEFORE /:id to avoid route conflict
 router.get('/search', searchLimiter, searchNotesValidation, validate, searchNotesHandler);
 router.get('/', listNotesValidation, validate, listNotes);
+
+// ─── Admin routes ─────────────────────────────────────
+router.put('/reorder', requireAuth, requireAdmin, reorderNotesValidation, validate, reorderNotes);
+
 router.get('/:id', noteIdValidation, validate, getNote);
 router.get('/:id/access', optionalAuth, noteIdValidation, validate, checkNoteAccessStatus);
 router.get('/:id/pdf', optionalAuth, noteIdValidation, validate, streamNotePdf);
 router.get('/:id/download', optionalAuth, noteIdValidation, validate, downloadNotePdf);
 router.post('/:id/view', viewCounterLimiter, noteIdValidation, validate, incrementViewCount);
 
-// ─── Admin routes ─────────────────────────────────────
 router.post('/', requireAuth, requireAdminOrCoordinator, createNoteValidation, validate, createNote);
 router.patch('/:id', requireAuth, requireAdminOrCoordinator, updateNoteValidation, validate, updateNote);
 router.delete('/:id', requireAuth, requireAdmin, noteIdValidation, validate, deleteNote);

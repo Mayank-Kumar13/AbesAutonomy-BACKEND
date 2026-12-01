@@ -4,6 +4,7 @@ import ApiResponse from '../utils/ApiResponse.js';
 import { uploadPdf, deleteFile } from '../services/imagekitService.js';
 import { uploadBuffer, syncImageKitFileToSupabase, isSupabaseConfigured } from '../services/supabaseStorageService.js';
 import { logAdminActivity } from '../utils/logger.js';
+import { getNextNoteDisplayOrder } from '../services/noteService.js';
 import { PDFDocument, rgb, degrees } from 'pdf-lib';
 import fs from 'fs';
 import path from 'path';
@@ -101,16 +102,25 @@ const withOperationTimeout = (promise, ms, label) =>
       return ApiResponse.error(res, `ImageKit upload failed: ${ikError.message || 'Please verify configuration.'}`, 502);
     }
 
+    const normalizedSubject = req.body.subject.trim().toUpperCase();
+    const normalizedYear = parseInt(req.body.year, 10) || 1;
+    const normalizedResourceType = (req.body.resourceType || 'theory').toLowerCase();
+    const displayOrder = await getNextNoteDisplayOrder({
+      subject: normalizedSubject,
+      year: normalizedYear,
+      resourceType: normalizedResourceType,
+    });
+
     // Create note in MongoDB
     const noteData = {
       title: req.body.title.trim(),
       description: req.body.description || '',
-      subject: req.body.subject.trim().toUpperCase(),
+      subject: normalizedSubject,
       branch: Array.isArray(parsedBranch) 
         ? parsedBranch.map(b => b.toLowerCase()) 
         : [(parsedBranch || 'common').toLowerCase()],
-      year: parseInt(req.body.year, 10) || 1,
-      resourceType: (req.body.resourceType || 'theory').toLowerCase(),
+      year: normalizedYear,
+      resourceType: normalizedResourceType,
       semester: req.body.semester ? parseInt(req.body.semester, 10) : undefined,
       unit: req.body.unit ? parseInt(req.body.unit, 10) : undefined,
       tags: req.body.tags ? JSON.parse(req.body.tags) : [],
@@ -120,6 +130,7 @@ const withOperationTimeout = (promise, ms, label) =>
       thumbnailUrl: ikResult.thumbnailUrl,
       uploadedBy: req.user?._id,
       isPublished: req.user?.role === 'admin',
+      displayOrder,
     };
 
     // Synchronize to Supabase Storage (active by default or via checkbox)
@@ -212,15 +223,24 @@ export const registerExistingPdf = async (req, res, next) => {
       return ApiResponse.badRequest(res, 'Resource type is required.');
     }
 
+    const normalizedSubject = subject.trim().toUpperCase();
+    const normalizedYear = parseInt(year, 10) || 1;
+    const normalizedResourceType = (resourceType || 'theory').toLowerCase();
+    const displayOrder = await getNextNoteDisplayOrder({
+      subject: normalizedSubject,
+      year: normalizedYear,
+      resourceType: normalizedResourceType,
+    });
+
     const noteData = {
       title: title.trim(),
       description: description || '',
-      subject: subject.trim().toUpperCase(),
+      subject: normalizedSubject,
       branch: Array.isArray(parsedBranch)
         ? parsedBranch.map(b => b.toLowerCase())
         : [(parsedBranch || 'common').toLowerCase()],
-      year: parseInt(year, 10) || 1,
-      resourceType: (resourceType || 'theory').toLowerCase(),
+      year: normalizedYear,
+      resourceType: normalizedResourceType,
       semester: semester ? parseInt(semester, 10) : undefined,
       unit: unit ? parseInt(unit, 10) : undefined,
       tags: tags || [],
@@ -230,6 +250,7 @@ export const registerExistingPdf = async (req, res, next) => {
       thumbnailUrl: thumbnailUrl || '',
       uploadedBy: req.user?._id,
       isPublished: req.user?.role === 'admin',
+      displayOrder,
     };
 
     const note = await Note.create(noteData);

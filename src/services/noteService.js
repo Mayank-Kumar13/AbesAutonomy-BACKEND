@@ -45,37 +45,8 @@ export const buildNoteFilter = (query) => {
   return filter;
 };
 
-/**
- * Get paginated notes with filters.
- */
-export const getFilteredNotes = async (query) => {
-  const filter = buildNoteFilter(query);
-  const page = Math.max(1, parseInt(query.page, 10) || 1);
-  const limit = Math.min(100, Math.max(1, parseInt(query.limit, 10) || 20));
-  const skip = (page - 1) * limit;
-
-  // Sort: default by createdAt descending
-  const sortField = (typeof query.sort === 'string' && query.sort) ? query.sort : '-createdAt';
-  const sortObj = {};
-  if (sortField.startsWith('-')) {
-    sortObj[sortField.slice(1)] = -1;
-  } else {
-    sortObj[sortField] = 1;
-  }
-
-  const [rawNotes, total] = await Promise.all([
-    Note.find(filter)
-      .select('-imagekitFileId -imagekitFilePath')
-      .sort(sortObj)
-      .skip(skip)
-      .limit(limit)
-      .populate('uploadedBy', 'name email')
-      .lean(),
-    Note.countDocuments(filter),
-  ]);
-
-  // Protect raw storage URLs for non-PYQ academic materials
-  const notes = rawNotes.map((note) => {
+const maskNoteUrls = (rawNotes) =>
+  rawNotes.map((note) => {
     if (note.resourceType === 'pyq') {
       return note;
     }
@@ -85,7 +56,104 @@ export const getFilteredNotes = async (query) => {
     };
   });
 
-  return { notes, total, page, limit };
+/**
+ * Determine next displayOrder for a newly added note only when this subject bucket
+ * already uses explicit ordering; otherwise leave null so unordered notes keep
+ * chronological order without jumping ahead of existing ones.
+ */
+export const getNextNoteDisplayOrder = async ({ subject, year, resourceType }) => {
+  if (!subject || !resourceType) return null;
+  const upperSubject = String(subject).trim().toUpperCase();
+  const aliases = SUBJECT_ALIASES[upperSubject] || [upperSubject];
+  const filter = {
+    subject: { $in: aliases },
+    resourceType: String(resourceType).trim().toLowerCase(),
+    displayOrder: { $type: 'number' },
+  };
+  if (year !== undefined && year !== null && !Number.isNaN(Number(year))) {
+    filter.year = Number(year);
+  }
+
+  const lastOrdered = await Note.findOne(filter)
+    .sort({ displayOrder: -1 })
+    .select('displayOrder')
+    .lean();
+
+  return typeof lastOrdered?.displayOrder === 'number' ? lastOrdered.displayOrder + 1 : null;
+};
+
+/**
+ * Get paginated notes with filters.
+ */
+export const getFilteredNotes = async (query) => {
+  const filter = buildNoteFilter(query);
+  const page = Math.max(1, parseInt(query.page, 10) || 1);
+  const limit = Math.min(200, Math.max(1, parseInt(query.limit, 10) || 20));
+  const skip = (page - 1) * limit;
+
+  // Sort: default by createdAt descending; 'unit' & 'displayOrder' honor custom admin arrangement
+  const sortField = (typeof query.sort === 'string' && query.sort) ? query.sort : '-createdAt';
+  const isOrderSort = sortField === 'unit' || sortField === 'displayOrder';
+
+  let rawNotes;
+  let total;
+
+  if (isOrderSort) {
+    const primarySort = sortField === 'displayOrder'
+      ? { _hasDisplayOrder: 1, _effectiveOrder: 1, unit: 1, createdAt: 1, _id: 1 }
+      : { unit: 1, _hasDisplayOrder: 1, _effectiveOrder: 1, createdAt: 1, _id: 1 };
+
+    const [aggregatedNotes, totalCount] = await Promise.all([
+      Note.aggregate([
+        { $match: filter },
+        {
+          $addFields: {
+            // Sort explicitly ordered notes (numeric displayOrder) ahead of unordered legacy notes
+            _hasDisplayOrder: { $cond: [{ $isNumber: '$displayOrder' }, 0, 1] },
+            _effectiveOrder: { $ifNull: ['$displayOrder', 2147483647] },
+          },
+        },
+        { $sort: primarySort },
+        { $skip: skip },
+        { $limit: limit },
+        {
+          $project: {
+            imagekitFileId: 0,
+            imagekitFilePath: 0,
+            _hasDisplayOrder: 0,
+            _effectiveOrder: 0,
+          },
+        },
+      ]),
+      Note.countDocuments(filter),
+    ]);
+
+    await Note.populate(aggregatedNotes, { path: 'uploadedBy', select: 'name email' });
+    rawNotes = aggregatedNotes;
+    total = totalCount;
+  } else {
+    const sortObj = {};
+    if (sortField.startsWith('-')) {
+      sortObj[sortField.slice(1)] = -1;
+    } else {
+      sortObj[sortField] = 1;
+    }
+
+    const [docs, totalCount] = await Promise.all([
+      Note.find(filter)
+        .select('-imagekitFileId -imagekitFilePath')
+        .sort(sortObj)
+        .skip(skip)
+        .limit(limit)
+        .populate('uploadedBy', 'name email')
+        .lean(),
+      Note.countDocuments(filter),
+    ]);
+    rawNotes = docs;
+    total = totalCount;
+  }
+
+  return { notes: maskNoteUrls(rawNotes), total, page, limit };
 };
 
 /**
@@ -195,6 +263,7 @@ export const getNoteStats = async () => {
 
 export default {
   buildNoteFilter,
+  getNextNoteDisplayOrder,
   getFilteredNotes,
   searchNotes,
   getDistinctSubjects,

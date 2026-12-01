@@ -25,6 +25,7 @@ const adminActivitySchema = new mongoose.Schema(
         'DELETE_REVIEW',
         'UPLOAD_NOTE',
         'UPDATE_NOTE',
+        'REORDER_NOTES',
         'DELETE_NOTE',
         'CHANGE_STATUS',
         'COORDINATOR_ASSIGNED',
