@@ -68,6 +68,11 @@ export const createNoteValidation = [
     .optional()
     .isString().withMessage('Each tag must be a string')
     .trim(),
+  body('sessionYear')
+    .optional({ values: 'null' })
+    .isString().withMessage('Session year must be a string')
+    .trim()
+    .isLength({ max: 32 }).withMessage('Session year cannot exceed 32 characters'),
   body('displayOrder')
     .optional({ values: 'null' })
     .isInt({ min: 0 }).withMessage('Display order must be a non-negative integer'),
@@ -113,6 +118,11 @@ export const updateNoteValidation = [
   body('tags')
     .optional()
     .isArray().withMessage('Tags must be an array'),
+  body('sessionYear')
+    .optional({ values: 'null' })
+    .isString().withMessage('Session year must be a string')
+    .trim()
+    .isLength({ max: 32 }).withMessage('Session year cannot exceed 32 characters'),
   body('displayOrder')
     .optional({ values: 'null' })
     .isInt({ min: 0 }).withMessage('Display order must be a non-negative integer'),
@@ -157,6 +167,10 @@ export const listNotesValidation = [
   query('unit')
     .optional()
     .isInt({ min: 1, max: 10 }).withMessage('Unit must be between 1 and 10'),
+  query('sessionYear')
+    .optional()
+    .trim()
+    .isLength({ max: 32 }).withMessage('Session year cannot exceed 32 characters'),
 ];
 
 export const searchNotesValidation = [

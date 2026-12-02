@@ -70,6 +70,9 @@ export const buildNoteFilter = (query, matchingSubjectIds = null) => {
   }
 
   if (typeof query.unit === 'string') filter.unit = parseInt(query.unit, 10);
+  if (typeof query.sessionYear === 'string' && query.sessionYear.trim()) {
+    filter.sessionYear = query.sessionYear.trim();
+  }
 
   return filter;
 };

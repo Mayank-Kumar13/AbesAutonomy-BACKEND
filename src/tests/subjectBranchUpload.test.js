@@ -123,6 +123,87 @@ test('Subject-to-Branch Mapping & Deduplication', async (suite) => {
     }
   });
 
+  await suite.test('registerExistingPdf stores trimmed sessionYear for pyq and clears it for non-pyq', async () => {
+    const osId = new mongoose.Types.ObjectId();
+    const origFindById = Subject.findById;
+    const origFind = Subject.find;
+    const origNoteFindOne = Note.findOne;
+    const origNoteCreate = Note.create;
+    const origActivitySave = AdminActivity.prototype.save;
+    const createdDocs = [];
+
+    Subject.findById = () => ({
+      lean: async () => ({
+        _id: osId,
+        name: 'DSA',
+        code: 'BCS201',
+        year: 1,
+        group: ['common'],
+        isActive: true,
+      }),
+    });
+    Subject.find = () => makeSubjectChain([
+      { _id: osId, name: 'DSA', code: 'BCS201', year: 1, group: ['common'], isActive: true },
+    ]);
+    Note.findOne = () => ({ sort: () => ({ select: () => ({ lean: async () => null }) }) });
+    Note.create = async (data) => {
+      const saved = { _id: new mongoose.Types.ObjectId(), ...data };
+      createdDocs.push(saved);
+      return saved;
+    };
+    AdminActivity.prototype.save = async function stub() { return this; };
+
+    const makeRes = () => ({
+      statusCode: 200,
+      body: null,
+      status(code) { this.statusCode = code; return this; },
+      json(payload) { this.body = payload; return this; },
+    });
+
+    try {
+      await registerExistingPdf(
+        {
+          user: { _id: new mongoose.Types.ObjectId(), role: 'admin', name: 'Admin', email: 'a@abes.in' },
+          body: {
+            title: 'Mid-Terms PYQ',
+            year: 1,
+            subjectId: String(osId),
+            resourceType: 'pyq',
+            sessionYear: ' 2025-26 ',
+            pdfUrl: 'https://ik.imagekit.io/demo/dsa_pyq.pdf',
+          },
+        },
+        makeRes(),
+        (err) => assert.fail(`Unexpected error: ${err}`)
+      );
+
+      await registerExistingPdf(
+        {
+          user: { _id: new mongoose.Types.ObjectId(), role: 'admin', name: 'Admin', email: 'a@abes.in' },
+          body: {
+            title: 'DSA Theory',
+            year: 1,
+            subjectId: String(osId),
+            resourceType: 'theory',
+            sessionYear: '2025-26',
+            pdfUrl: 'https://ik.imagekit.io/demo/dsa_theory.pdf',
+          },
+        },
+        makeRes(),
+        (err) => assert.fail(`Unexpected error: ${err}`)
+      );
+
+      assert.strictEqual(createdDocs[0].sessionYear, '2025-26');
+      assert.strictEqual(createdDocs[1].sessionYear, '');
+    } finally {
+      Subject.findById = origFindById;
+      Subject.find = origFind;
+      Note.findOne = origNoteFindOne;
+      Note.create = origNoteCreate;
+      AdminActivity.prototype.save = origActivitySave;
+    }
+  });
+
   await suite.test('registerExistingPdf creates ONE canonical Note record without mandatory branch input', async () => {
     const osId = new mongoose.Types.ObjectId();
     const noteId = new mongoose.Types.ObjectId();

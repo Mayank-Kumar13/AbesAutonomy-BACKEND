@@ -65,6 +65,12 @@ const noteSchema = new mongoose.Schema(
       },
       lowercase: true,
     },
+    sessionYear: {
+      type: String,
+      trim: true,
+      maxlength: [32, 'Session year cannot exceed 32 characters'],
+      default: '',
+    },
     unit: {
       type: Number,
       min: [1, 'Unit must be between 1 and 10'],

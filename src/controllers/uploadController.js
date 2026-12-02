@@ -135,6 +135,9 @@ const withOperationTimeout = (promise, ms, label) =>
       }
     }
 
+    const normalizeSessionYear = (type, val) =>
+      type === 'pyq' && typeof val === 'string' ? val.trim().slice(0, 32) : '';
+
     // Create ONE canonical note record in MongoDB
     const noteData = {
       title: req.body.title.trim(),
@@ -145,6 +148,7 @@ const withOperationTimeout = (promise, ms, label) =>
       branch: resolvedMapping.branch,
       year: resolvedMapping.year,
       resourceType: normalizedResourceType,
+      sessionYear: normalizeSessionYear(normalizedResourceType, req.body.sessionYear),
       semester: req.body.semester ? parseInt(req.body.semester, 10) : undefined,
       unit: req.body.unit ? parseInt(req.body.unit, 10) : undefined,
       tags: Array.isArray(parsedTags) ? parsedTags : [],
@@ -213,7 +217,7 @@ export const registerExistingPdf = async (req, res, next) => {
   try {
     const {
       title, description, subject, subjectId, branch, year,
-      resourceType, semester, unit, tags,
+      resourceType, sessionYear, semester, unit, tags,
       pdfUrl, imagekitFileId, imagekitFilePath, thumbnailUrl,
     } = req.body;
 
@@ -275,6 +279,7 @@ export const registerExistingPdf = async (req, res, next) => {
       branch: resolvedMapping.branch,
       year: resolvedMapping.year,
       resourceType: normalizedResourceType,
+      sessionYear: normalizedResourceType === 'pyq' && typeof sessionYear === 'string' ? sessionYear.trim().slice(0, 32) : '',
       semester: semester ? parseInt(semester, 10) : undefined,
       unit: unit ? parseInt(unit, 10) : undefined,
       tags: tags || [],

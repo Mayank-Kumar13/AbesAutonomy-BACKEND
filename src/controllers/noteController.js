@@ -425,6 +425,7 @@ export const createNote = async (req, res, next) => {
       branch: resolvedMapping.branch,
       year: resolvedMapping.year,
       resourceType: parsedResourceType,
+      sessionYear: parsedResourceType === 'pyq' && typeof req.body.sessionYear === 'string' ? req.body.sessionYear.trim().slice(0, 32) : '',
       pdfUrl: req.body.pdfUrl,
       semester: req.body.semester ? parseInt(req.body.semester, 10) : undefined,
       unit: req.body.unit ? parseInt(req.body.unit, 10) : undefined,
@@ -465,7 +466,7 @@ export const updateNote = async (req, res, next) => {
     // Only allow specific fields to be updated
     const allowedFields = [
       'title', 'description', 'subject', 'subjectId', 'branch', 'year',
-      'resourceType', 'semester', 'unit', 'university', 'tags',
+      'resourceType', 'sessionYear', 'semester', 'unit', 'university', 'tags',
       'pdfUrl', 'imagekitFileId', 'imagekitFilePath', 'thumbnailUrl',
       'isPublished', 'displayOrder',
     ];
@@ -518,6 +519,15 @@ export const updateNote = async (req, res, next) => {
     }
 
     if (updates.resourceType) updates.resourceType = updates.resourceType.toLowerCase();
+    const effectiveType = updates.resourceType || existingNote.resourceType;
+    if (updates.sessionYear !== undefined) {
+      updates.sessionYear =
+        effectiveType === 'pyq' && typeof updates.sessionYear === 'string'
+          ? updates.sessionYear.trim().slice(0, 32)
+          : '';
+    } else if (updates.resourceType && updates.resourceType !== 'pyq') {
+      updates.sessionYear = '';
+    }
     if (updates.semester) updates.semester = parseInt(updates.semester, 10);
     if (updates.unit) updates.unit = parseInt(updates.unit, 10);
     if (updates.displayOrder !== undefined && updates.displayOrder !== null) {
