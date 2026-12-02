@@ -23,6 +23,17 @@ const noteSchema = new mongoose.Schema(
       trim: true,
       uppercase: true,
     },
+    subjectId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Subject',
+      default: null,
+    },
+    subjectCode: {
+      type: String,
+      trim: true,
+      uppercase: true,
+      default: '',
+    },
     branch: {
       type: [{
         type: String,
@@ -130,6 +141,7 @@ noteSchema.index({ branch: 1, year: 1, resourceType: 1, subject: 1 });
 
 // Subject + unit + custom display order lookup
 noteSchema.index({ subject: 1, unit: 1, displayOrder: 1 });
+noteSchema.index({ subjectId: 1, year: 1, resourceType: 1, isPublished: 1 });
 
 // Published filter
 noteSchema.index({ isPublished: 1 });

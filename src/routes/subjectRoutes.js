@@ -2,6 +2,7 @@ import { Router } from 'express';
 import {
   getSubjects,
   getAllSubjects,
+  getSubjectOptions,
   createSubject,
   updateSubject,
   deleteSubject
@@ -15,6 +16,7 @@ router.get('/', getSubjects);
 
 // Admin / Coordinator routes
 router.get('/all', requireAuth, requireAdminOrCoordinator, getAllSubjects);
+router.get('/options', requireAuth, requireAdminOrCoordinator, getSubjectOptions);
 
 // Admin-only routes for modifications
 router.use(requireAuth, requireAdmin);

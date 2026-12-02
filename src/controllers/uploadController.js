@@ -5,6 +5,8 @@ import { uploadPdf, deleteFile } from '../services/imagekitService.js';
 import { uploadBuffer, syncImageKitFileToSupabase, isSupabaseConfigured } from '../services/supabaseStorageService.js';
 import { logAdminActivity } from '../utils/logger.js';
 import { getNextNoteDisplayOrder } from '../services/noteService.js';
+import { resolveSubjectMappingForNote, SubjectMappingError } from '../services/subjectMappingService.js';
+import { RESOURCE_TYPES } from '../models/Note.js';
 import { PDFDocument, rgb, degrees } from 'pdf-lib';
 import fs from 'fs';
 import path from 'path';
@@ -43,8 +45,12 @@ export const uploadPdfAndCreateNote = async (req, res, next) => {
       return ApiResponse.badRequest(res, 'Title is required.');
     }
 
-    if (!req.body.subject || req.body.subject.trim() === '') {
+    if (!req.body.subjectId && (!req.body.subject || req.body.subject.trim() === '')) {
       return ApiResponse.badRequest(res, 'Subject is required.');
+    }
+
+    if (req.body.year === undefined || req.body.year === null || String(req.body.year).trim() === '') {
+      return ApiResponse.badRequest(res, 'Academic year is required.');
     }
 
     let parsedBranch = req.body.branch;
@@ -57,12 +63,9 @@ export const uploadPdfAndCreateNote = async (req, res, next) => {
       }
     }
 
-    if (!parsedBranch || (typeof parsedBranch === 'string' && parsedBranch.trim() === '') || (Array.isArray(parsedBranch) && parsedBranch.length === 0)) {
-      return ApiResponse.badRequest(res, 'Branch is required.');
-    }
-
-    if (!req.body.resourceType || req.body.resourceType.trim() === '') {
-      return ApiResponse.badRequest(res, 'Resource type is required.');
+    const normalizedResourceType = req.body.resourceType ? req.body.resourceType.trim().toLowerCase() : '';
+    if (!normalizedResourceType || !RESOURCE_TYPES.includes(normalizedResourceType)) {
+      return ApiResponse.badRequest(res, `Resource type must be one of: ${RESOURCE_TYPES.join(', ')}`);
     }
 
     // Validate File Size
@@ -70,18 +73,26 @@ export const uploadPdfAndCreateNote = async (req, res, next) => {
       return ApiResponse.badRequest(res, 'File size exceeds the 25MB limit.');
     }
 
-    // Validate PDF magic bytes (removed strict check to prevent false positives)
-    // if (req.file.mimetype === 'application/pdf') {
-    //   const header = req.file.buffer.toString('utf8', 0, Math.min(1024, req.file.buffer.length));
-    //   if (!header.includes('%PDF')) {
-    //     return ApiResponse.badRequest(res, 'Invalid PDF file structure or signature.');
-    //   }
-    // }
-
     // Sanitize filename
     const sanitizedFilename = req.file.originalname.replace(/[^a-zA-Z0-9.\-_]/g, '');
     if (!sanitizedFilename) {
       return ApiResponse.badRequest(res, 'Invalid filename.');
+    }
+
+    // Resolve canonical subject-to-branch mapping BEFORE uploading files to storage
+    let resolvedMapping;
+    try {
+      resolvedMapping = await resolveSubjectMappingForNote({
+        subjectId: req.body.subjectId,
+        subject: req.body.subject,
+        year: req.body.year,
+        branch: parsedBranch,
+      });
+    } catch (mapErr) {
+      if (mapErr instanceof SubjectMappingError) {
+        return ApiResponse.error(res, mapErr.message, mapErr.status);
+      }
+      throw mapErr;
     }
 
 const withOperationTimeout = (promise, ms, label) =>
@@ -90,40 +101,53 @@ const withOperationTimeout = (promise, ms, label) =>
     new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`)), ms)),
   ]);
 
-    // Upload to ImageKit
+    // Upload ONCE to ImageKit under a canonical subject folder
     let ikResult;
     let finalBuffer = req.file.buffer;
     try {
-      const primaryBranch = Array.isArray(parsedBranch) ? parsedBranch[0] : (parsedBranch || 'general');
-      const folder = `/notes/${primaryBranch.toLowerCase()}/${req.body.subject.trim().replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+      const folderScope =
+        resolvedMapping.branch.length > 1 || resolvedMapping.branch.includes('common')
+          ? 'shared'
+          : (resolvedMapping.branch[0] || 'general');
+      const subjectLabel = resolvedMapping.subjectCode
+        ? `${resolvedMapping.subjectCode}_${resolvedMapping.subject}`
+        : resolvedMapping.subject;
+      const folder = `/notes/year-${resolvedMapping.year}/${folderScope}/${subjectLabel.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
       ikResult = await withOperationTimeout(uploadPdf(finalBuffer, sanitizedFilename, folder), 90000, 'ImageKit upload');
     } catch (ikError) {
       console.error('ImageKit upload error:', ikError);
       return ApiResponse.error(res, `ImageKit upload failed: ${ikError.message || 'Please verify configuration.'}`, 502);
     }
 
-    const normalizedSubject = req.body.subject.trim().toUpperCase();
-    const normalizedYear = parseInt(req.body.year, 10) || 1;
-    const normalizedResourceType = (req.body.resourceType || 'theory').toLowerCase();
     const displayOrder = await getNextNoteDisplayOrder({
-      subject: normalizedSubject,
-      year: normalizedYear,
+      subjectId: resolvedMapping.subjectId,
+      subject: resolvedMapping.subject,
+      year: resolvedMapping.year,
       resourceType: normalizedResourceType,
     });
 
-    // Create note in MongoDB
+    let parsedTags = [];
+    if (req.body.tags) {
+      try {
+        parsedTags = typeof req.body.tags === 'string' ? JSON.parse(req.body.tags) : req.body.tags;
+      } catch {
+        parsedTags = [];
+      }
+    }
+
+    // Create ONE canonical note record in MongoDB
     const noteData = {
       title: req.body.title.trim(),
       description: req.body.description || '',
-      subject: normalizedSubject,
-      branch: Array.isArray(parsedBranch) 
-        ? parsedBranch.map(b => b.toLowerCase()) 
-        : [(parsedBranch || 'common').toLowerCase()],
-      year: normalizedYear,
+      subject: resolvedMapping.subject,
+      subjectId: resolvedMapping.subjectId,
+      subjectCode: resolvedMapping.subjectCode,
+      branch: resolvedMapping.branch,
+      year: resolvedMapping.year,
       resourceType: normalizedResourceType,
       semester: req.body.semester ? parseInt(req.body.semester, 10) : undefined,
       unit: req.body.unit ? parseInt(req.body.unit, 10) : undefined,
-      tags: req.body.tags ? JSON.parse(req.body.tags) : [],
+      tags: Array.isArray(parsedTags) ? parsedTags : [],
       pdfUrl: ikResult.url,
       imagekitFileId: ikResult.fileId,
       imagekitFilePath: ikResult.filePath,
@@ -188,7 +212,7 @@ const withOperationTimeout = (promise, ms, label) =>
 export const registerExistingPdf = async (req, res, next) => {
   try {
     const {
-      title, description, subject, branch, year,
+      title, description, subject, subjectId, branch, year,
       resourceType, semester, unit, tags,
       pdfUrl, imagekitFileId, imagekitFilePath, thumbnailUrl,
     } = req.body;
@@ -201,7 +225,7 @@ export const registerExistingPdf = async (req, res, next) => {
       return ApiResponse.badRequest(res, 'Title is required.');
     }
 
-    if (!subject || subject.trim() === '') {
+    if (!subjectId && (!subject || subject.trim() === '')) {
       return ApiResponse.badRequest(res, 'Subject is required.');
     }
 
@@ -215,31 +239,41 @@ export const registerExistingPdf = async (req, res, next) => {
       }
     }
 
-    if (!parsedBranch || (typeof parsedBranch === 'string' && parsedBranch.trim() === '') || (Array.isArray(parsedBranch) && parsedBranch.length === 0)) {
-      return ApiResponse.badRequest(res, 'Branch is required.');
+    const normalizedResourceType = resourceType ? resourceType.trim().toLowerCase() : '';
+    if (!normalizedResourceType || !RESOURCE_TYPES.includes(normalizedResourceType)) {
+      return ApiResponse.badRequest(res, `Resource type must be one of: ${RESOURCE_TYPES.join(', ')}`);
     }
 
-    if (!resourceType || resourceType.trim() === '') {
-      return ApiResponse.badRequest(res, 'Resource type is required.');
+    let resolvedMapping;
+    try {
+      resolvedMapping = await resolveSubjectMappingForNote({
+        subjectId,
+        subject,
+        year,
+        branch: parsedBranch,
+      });
+    } catch (mapErr) {
+      if (mapErr instanceof SubjectMappingError) {
+        return ApiResponse.error(res, mapErr.message, mapErr.status);
+      }
+      throw mapErr;
     }
 
-    const normalizedSubject = subject.trim().toUpperCase();
-    const normalizedYear = parseInt(year, 10) || 1;
-    const normalizedResourceType = (resourceType || 'theory').toLowerCase();
     const displayOrder = await getNextNoteDisplayOrder({
-      subject: normalizedSubject,
-      year: normalizedYear,
+      subjectId: resolvedMapping.subjectId,
+      subject: resolvedMapping.subject,
+      year: resolvedMapping.year,
       resourceType: normalizedResourceType,
     });
 
     const noteData = {
       title: title.trim(),
       description: description || '',
-      subject: normalizedSubject,
-      branch: Array.isArray(parsedBranch)
-        ? parsedBranch.map(b => b.toLowerCase())
-        : [(parsedBranch || 'common').toLowerCase()],
-      year: normalizedYear,
+      subject: resolvedMapping.subject,
+      subjectId: resolvedMapping.subjectId,
+      subjectCode: resolvedMapping.subjectCode,
+      branch: resolvedMapping.branch,
+      year: resolvedMapping.year,
       resourceType: normalizedResourceType,
       semester: semester ? parseInt(semester, 10) : undefined,
       unit: unit ? parseInt(unit, 10) : undefined,

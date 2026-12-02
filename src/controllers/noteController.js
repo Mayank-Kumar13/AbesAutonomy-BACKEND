@@ -3,6 +3,7 @@ import { PDFDocument, rgb, degrees, StandardFonts } from 'pdf-lib';
 import Note from '../models/Note.js';
 import ApiResponse from '../utils/ApiResponse.js';
 import { getFilteredNotes, searchNotes, getNextNoteDisplayOrder } from '../services/noteService.js';
+import { resolveSubjectMappingForNote, SubjectMappingError } from '../services/subjectMappingService.js';
 import { deleteFile } from '../services/imagekitService.js';
 import { downloadBuffer, isSupabaseConfigured, mapImageKitUrlToSupabasePath } from '../services/supabaseStorageService.js';
 import { logAdminActivity } from '../utils/logger.js';
@@ -389,26 +390,40 @@ export const createNote = async (req, res, next) => {
       } catch (e) {}
     }
 
-    const parsedYear = parseInt(req.body.year, 10);
-    const parsedSubject = req.body.subject.toUpperCase();
+    let resolvedMapping;
+    try {
+      resolvedMapping = await resolveSubjectMappingForNote({
+        subjectId: req.body.subjectId,
+        subject: req.body.subject,
+        year: req.body.year,
+        branch: parsedBranch,
+      });
+    } catch (mapErr) {
+      if (mapErr instanceof SubjectMappingError) {
+        return ApiResponse.error(res, mapErr.message, mapErr.status);
+      }
+      throw mapErr;
+    }
+
     const parsedResourceType = req.body.resourceType.toLowerCase();
     const explicitOrder =
       req.body.displayOrder !== undefined && req.body.displayOrder !== null
         ? parseInt(req.body.displayOrder, 10)
         : await getNextNoteDisplayOrder({
-            subject: parsedSubject,
-            year: parsedYear,
+            subjectId: resolvedMapping.subjectId,
+            subject: resolvedMapping.subject,
+            year: resolvedMapping.year,
             resourceType: parsedResourceType,
           });
 
     const noteData = {
       title: req.body.title,
       description: req.body.description || '',
-      subject: parsedSubject,
-      branch: Array.isArray(parsedBranch) 
-        ? parsedBranch.map(b => b.toLowerCase()) 
-        : [(parsedBranch || 'common').toLowerCase()],
-      year: parsedYear,
+      subject: resolvedMapping.subject,
+      subjectId: resolvedMapping.subjectId,
+      subjectCode: resolvedMapping.subjectCode,
+      branch: resolvedMapping.branch,
+      year: resolvedMapping.year,
       resourceType: parsedResourceType,
       pdfUrl: req.body.pdfUrl,
       semester: req.body.semester ? parseInt(req.body.semester, 10) : undefined,
@@ -447,10 +462,9 @@ export const updateNote = async (req, res, next) => {
       return ApiResponse.notFound(res, 'Note not found');
     }
 
-
     // Only allow specific fields to be updated
     const allowedFields = [
-      'title', 'description', 'subject', 'branch', 'year',
+      'title', 'description', 'subject', 'subjectId', 'branch', 'year',
       'resourceType', 'semester', 'unit', 'university', 'tags',
       'pdfUrl', 'imagekitFileId', 'imagekitFilePath', 'thumbnailUrl',
       'isPublished', 'displayOrder',
@@ -463,22 +477,47 @@ export const updateNote = async (req, res, next) => {
       }
     }
 
-    // Normalize fields
-    if (updates.subject) updates.subject = updates.subject.toUpperCase();
-    if (updates.branch) {
-      let parsedBranch = updates.branch;
-      if (typeof parsedBranch === 'string') {
-        try {
-          const parsed = JSON.parse(parsedBranch);
-          if (Array.isArray(parsed)) parsedBranch = parsed;
-        } catch (e) {}
+    // If re-mapping via subjectId, resolve canonical subject + branches automatically
+    if (updates.subjectId) {
+      try {
+        const mapped = await resolveSubjectMappingForNote({
+          subjectId: updates.subjectId,
+          year: updates.year !== undefined ? updates.year : existingNote.year,
+        });
+        updates.subjectId = mapped.subjectId;
+        updates.subjectCode = mapped.subjectCode;
+        updates.subject = mapped.subject;
+        updates.year = mapped.year;
+        updates.branch = mapped.branch;
+      } catch (mapErr) {
+        if (mapErr instanceof SubjectMappingError) {
+          return ApiResponse.error(res, mapErr.message, mapErr.status);
+        }
+        throw mapErr;
       }
-      updates.branch = Array.isArray(parsedBranch) 
-        ? parsedBranch.map(b => b.toLowerCase())
-        : [parsedBranch.toLowerCase()];
+    } else {
+      // Normalize fields; preserve canonical subject branches unless this note is legacy (unlinked)
+      if (updates.subject) updates.subject = updates.subject.toUpperCase();
+      if (updates.branch) {
+        if (existingNote.subjectId) {
+          delete updates.branch;
+        } else {
+          let parsedBranch = updates.branch;
+          if (typeof parsedBranch === 'string') {
+            try {
+              const parsed = JSON.parse(parsedBranch);
+              if (Array.isArray(parsed)) parsedBranch = parsed;
+            } catch (e) {}
+          }
+          updates.branch = Array.isArray(parsedBranch)
+            ? parsedBranch.map(b => b.toLowerCase())
+            : [parsedBranch.toLowerCase()];
+        }
+      }
+      if (updates.year) updates.year = parseInt(updates.year, 10);
     }
+
     if (updates.resourceType) updates.resourceType = updates.resourceType.toLowerCase();
-    if (updates.year) updates.year = parseInt(updates.year, 10);
     if (updates.semester) updates.semester = parseInt(updates.semester, 10);
     if (updates.unit) updates.unit = parseInt(updates.unit, 10);
     if (updates.displayOrder !== undefined && updates.displayOrder !== null) {

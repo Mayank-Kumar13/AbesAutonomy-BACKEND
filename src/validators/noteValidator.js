@@ -1,18 +1,46 @@
 import { body, query, param } from 'express-validator';
 import { RESOURCE_TYPES, BRANCHES } from '../models/Note.js';
 
+const validateOptionalBranchField = (value) => {
+  if (value === undefined || value === null || value === '') return true;
+  let parsed = value;
+  if (typeof parsed === 'string') {
+    try {
+      const maybeArray = JSON.parse(parsed);
+      if (Array.isArray(maybeArray)) parsed = maybeArray;
+    } catch {
+      // plain branch string
+    }
+  }
+  const items = Array.isArray(parsed) ? parsed : [parsed];
+  if (items.length === 0) {
+    throw new Error('Branch cannot be empty');
+  }
+  for (const item of items) {
+    if (typeof item !== 'string' || !BRANCHES.includes(item.trim().toLowerCase())) {
+      throw new Error('Invalid branch');
+    }
+  }
+  return true;
+};
+
 export const createNoteValidation = [
   body('title')
     .trim()
     .notEmpty().withMessage('Title is required')
     .isLength({ max: 200 }).withMessage('Title cannot exceed 200 characters'),
+  body('subjectId')
+    .optional({ values: 'null' })
+    .isMongoId().withMessage('Invalid subject ID'),
   body('subject')
-    .trim()
-    .notEmpty().withMessage('Subject is required'),
+    .custom((val, { req }) => {
+      if (req.body.subjectId) return true;
+      if (typeof val === 'string' && val.trim().length > 0) return true;
+      throw new Error('Subject or subjectId is required');
+    }),
   body('branch')
-    .trim()
-    .notEmpty().withMessage('Branch is required')
-    .isIn(BRANCHES).withMessage('Invalid branch'),
+    .optional({ values: 'null' })
+    .custom(validateOptionalBranchField),
   body('year')
     .isInt({ min: 1, max: 4 }).withMessage('Year must be between 1 and 4'),
   body('resourceType')
@@ -52,13 +80,15 @@ export const updateNoteValidation = [
     .optional()
     .trim()
     .isLength({ max: 200 }).withMessage('Title cannot exceed 200 characters'),
+  body('subjectId')
+    .optional({ values: 'null' })
+    .isMongoId().withMessage('Invalid subject ID'),
   body('subject')
     .optional()
     .trim(),
   body('branch')
-    .optional()
-    .trim()
-    .isIn(BRANCHES).withMessage('Invalid branch'),
+    .optional({ values: 'null' })
+    .custom(validateOptionalBranchField),
   body('year')
     .optional()
     .isInt({ min: 1, max: 4 }).withMessage('Year must be between 1 and 4'),

@@ -1,5 +1,12 @@
 import Subject from '../models/Subject.js';
 import ApiResponse from '../utils/ApiResponse.js';
+import {
+  getDeduplicatedSubjectOptions,
+  normalizeBranchList,
+  normalizeSubjectCode,
+  syncNotesWithSubjectMapping,
+  SubjectMappingError,
+} from '../services/subjectMappingService.js';
 
 const subjectCache = new Map();
 const SUBJECT_CACHE_TTL_MS = 30000; // 30s cache for active subjects
@@ -62,24 +69,45 @@ export const getAllSubjects = async (req, res, next) => {
 };
 
 /**
+ * GET /api/subjects/options
+ * Get deduplicated active subject options for upload form (optionally filtered by year).
+ */
+export const getSubjectOptions = async (req, res, next) => {
+  try {
+    const options = await getDeduplicatedSubjectOptions(req.query.year);
+    return ApiResponse.success(res, options);
+  } catch (error) {
+    if (error instanceof SubjectMappingError) {
+      return ApiResponse.error(res, error.message, error.status);
+    }
+    next(error);
+  }
+};
+
+/**
  * POST /api/subjects
  * Create a new subject (admin only).
  */
 export const createSubject = async (req, res, next) => {
   try {
-    const { name, description, year, group, icon, displayOrder, isActive } = req.body;
+    const { name, code, description, year, group, icon, displayOrder, isActive } = req.body;
+    const normalizedGroup = group ? normalizeBranchList(group) : undefined;
 
     const subject = new Subject({
       name,
+      code: normalizeSubjectCode(code),
       description,
       year,
-      group,
+      group: normalizedGroup && normalizedGroup.length > 0 ? normalizedGroup : group,
       icon,
       displayOrder,
       isActive
     });
 
     await subject.save();
+    if (subject.code) {
+      await syncNotesWithSubjectMapping(subject);
+    }
     clearSubjectCache();
     return ApiResponse.created(res, subject);
   } catch (error) {
@@ -94,7 +122,17 @@ export const createSubject = async (req, res, next) => {
 export const updateSubject = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const updates = req.body;
+    const updates = { ...req.body };
+
+    if (updates.code !== undefined) {
+      updates.code = normalizeSubjectCode(updates.code);
+    }
+    if (updates.group !== undefined) {
+      const normalizedGroup = normalizeBranchList(updates.group);
+      if (normalizedGroup.length > 0) {
+        updates.group = normalizedGroup;
+      }
+    }
 
     const subject = await Subject.findByIdAndUpdate(id, updates, {
       new: true,
@@ -105,6 +143,7 @@ export const updateSubject = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Subject not found' });
     }
 
+    await syncNotesWithSubjectMapping(subject);
     clearSubjectCache();
     return ApiResponse.success(res, subject);
   } catch (error) {
