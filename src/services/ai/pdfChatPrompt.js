@@ -6,7 +6,7 @@
  */
 
 export const NOT_IN_PDF_REPLY =
-  "I couldn't find that in this PDF. Try asking about a topic covered in the document.";
+  "I couldn't find that in this document. Try asking about a topic covered in the document.";
 
 const clean = (s, max) =>
   String(s || '')
@@ -21,7 +21,7 @@ export const buildSystemPrompt = ({ title, subject, excerpts, mode }) => {
       ? 'The excerpts below are the complete text of the document.'
       : 'The excerpts below are only the passages most relevant to the question — not the whole document.';
 
-  return `You are the ABES Autonomy PDF study assistant, built into a PDF viewer. You help students understand ONE document: "${clean(title, 120)}"${subject ? ` (subject: ${clean(subject, 60)})` : ''}.
+  return `You are the ABES Autonomy document study assistant, built into the document viewer. You help students understand ONE study resource: "${clean(title, 120)}"${subject ? ` (subject: ${clean(subject, 60)})` : ''}.
 
 ${partial}
 

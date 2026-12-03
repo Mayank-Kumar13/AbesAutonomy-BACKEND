@@ -9,6 +9,7 @@ import { downloadBuffer, isSupabaseConfigured, mapImageKitUrlToSupabasePath } fr
 import { logAdminActivity } from '../utils/logger.js';
 import { evaluateNoteAccess, recordPdfAccess, ensureSubscriptionUpToDate } from '../middleware/accessControl.js';
 import { isMainSuperAdmin } from '../utils/superAdmin.js';
+import { invalidateNoteText } from '../services/ai/pdfTextService.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -544,6 +545,8 @@ export const updateNote = async (req, res, next) => {
       return ApiResponse.notFound(res, 'Note not found');
     }
 
+    await invalidateNoteText(note._id);
+
     await logAdminActivity(req, 'UPDATE_NOTE', `Updated note: ${note.title}`, {
       role: req.user.role,
       branch: note.branch,
@@ -612,6 +615,7 @@ export const deleteNote = async (req, res, next) => {
     }
 
     await Note.findByIdAndDelete(req.params.id);
+    await invalidateNoteText(req.params.id);
     await logAdminActivity(req, 'DELETE_NOTE', `Deleted note: ${note.title}`, {
       role: req.user.role,
       branch: note.branch,

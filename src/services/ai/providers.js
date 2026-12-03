@@ -117,9 +117,9 @@ export const callGemini = async ({
   baseUrl = 'https://generativelanguage.googleapis.com/v1beta',
 }) => {
   const generationConfig = { temperature, maxOutputTokens: maxTokens };
-  // 2.5 Flash / Flash-Lite "think" by default, which burns output tokens and quota on a task
-  // that doesn't need it. (2.5 Pro can't disable thinking, so it is excluded.)
-  if (/^gemini-2\.5-flash/.test(model)) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  // 2.5+ Flash / Flash-Lite "think" by default, which burns output tokens and quota on a task
+  // that doesn't need it. (Pro can't disable thinking, so it is excluded.)
+  if (/^gemini-(?:2\.5|3\.[0-9]+)-flash/.test(model)) generationConfig.thinkingConfig = { thinkingBudget: 0 };
 
   const body = {
     systemInstruction: { parts: [{ text: system }] },
@@ -259,7 +259,7 @@ export const loadProvidersFromConfig = (cfg) => {
     gemini: {
       type: 'gemini',
       keys: splitList(cfg.GEMINI_API_KEYS || cfg.GEMINI_API_KEY),
-      models: splitList(cfg.GEMINI_MODELS || 'gemini-3.8-flash,gemini-3.5-flash-lite'),
+      models: splitList(cfg.GEMINI_MODELS || 'gemini-2.5-flash,gemini-2.5-flash-lite,gemini-3.8-flash,gemini-3.5-flash-lite'),
     },
     groq: {
       type: 'openai',

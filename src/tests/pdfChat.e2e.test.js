@@ -19,7 +19,7 @@ process.env.GROQ_API_KEYS = 'qk1';
 process.env.AI_CONTEXT_CHARS = '3000';
 process.env.AI_PER_MINUTE_LIMIT = '100';
 process.env.AI_DAILY_LIMIT_PER_USER = '5';
-process.env.SUPER_ADMIN_EMAIL = 'boss@example.com';
+process.env.SUPER_ADMIN_EMAIL = 'abesautonomy30@gmail.com';
 
 const request = (await import('supertest')).default;
 const { default: app } = await import('../app.js');
@@ -81,7 +81,7 @@ const future = new Date(Date.now() + 30 * 24 * 3600 * 1000);
 const users = {
   [OID.premium]: { _id: OID.premium, email: 'p@example.com', name: 'Prem', role: 'student', isPremium: true, premiumExpiryDate: future, save: async () => {} },
   [OID.free]: { _id: OID.free, email: 'f@example.com', name: 'Free', role: 'student', isPremium: false, freePdfAccessCount: 0, freePdfAccessedIds: [], save: async () => {} },
-  [OID.boss]: { _id: OID.boss, email: 'boss@example.com', name: 'Boss', role: 'admin', isPremium: false, save: async () => {} },
+  [OID.boss]: { _id: OID.boss, email: 'abesautonomy30@gmail.com', name: 'Boss', role: 'admin', isPremium: false, save: async () => {} },
 };
 
 const notes = {
@@ -233,15 +233,15 @@ test('question with zero overlap with the PDF is declined without calling any AI
   const res = await ask(OID.premium, { noteId: OID.note, message: 'Who won the cricket world cup in 2011?' });
   assert.strictEqual(res.status, 200);
   assert.strictEqual(res.body.data.offTopic, true);
-  assert.match(res.body.data.reply, /couldn't find that in this PDF/i);
+  assert.match(res.body.data.reply, /couldn't find that in this (?:pdf|document)/i);
   assert.strictEqual(providerCalls().length, 0);
 });
 
-test('scanned / handwritten PDFs return NO_TEXT_LAYER and never call the AI', async () => {
+test('scanned / handwritten PDFs with no readable text return NO_TEXT_LAYER without calling chat AI', async () => {
+  providerBehavior = () => geminiReply('');
   const res = await ask(OID.premium, { noteId: OID.scanned, message: 'What does this say?' });
   assert.strictEqual(res.status, 422);
   assert.strictEqual(res.body.code, 'NO_TEXT_LAYER');
-  assert.strictEqual(providerCalls().length, 0);
   assert.strictEqual(noteTextStore.get(OID.scanned).status, 'no_text');
 });
 

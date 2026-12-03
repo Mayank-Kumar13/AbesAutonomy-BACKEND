@@ -77,12 +77,13 @@ const loadReadableNote = async (req, res, noteId) => {
 const sendPdfError = (res, err) => {
   if (!(err instanceof PdfTextError)) return false;
   const map = {
-    PDF_TOO_LARGE: [413, 'This PDF is too large for AI chat.'],
-    NOT_A_PDF: [422, 'AI chat only works with PDF documents.'],
-    PDF_UNAVAILABLE: [502, 'Could not load this PDF right now. Please try again shortly.'],
-    PARSE_FAILED: [422, 'Could not read the text of this PDF.'],
+    PDF_TOO_LARGE: [413, 'This document is too large for AI chat.'],
+    UNSUPPORTED_FORMAT: [422, 'Could not extract readable text from this file format.'],
+    NOT_A_PDF: [422, 'Could not extract readable text from this file format.'],
+    PDF_UNAVAILABLE: [502, 'Could not load this document right now. Please try again shortly.'],
+    PARSE_FAILED: [422, 'Could not read or OCR this document.'],
   };
-  const [status, message] = map[err.code] || [500, 'Could not process this PDF.'];
+  const [status, message] = map[err.code] || [500, 'Could not process this document.'];
   fail(res, status, err.code, message);
   return true;
 };
@@ -92,7 +93,7 @@ const noTextPayload = (res) =>
     res,
     422,
     'NO_TEXT_LAYER',
-    'This PDF is a scan or handwritten notes with no readable text, so the AI assistant cannot answer questions about it.'
+    'No readable text or legible handwriting was found in this document (even after OCR), so the AI assistant cannot answer questions about it.'
   );
 
 // ─── GET /api/ai/pdf-chat/:noteId/status ───────────

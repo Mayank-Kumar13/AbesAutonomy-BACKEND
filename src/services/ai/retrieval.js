@@ -47,7 +47,7 @@ export const tokenize = (text) => {
  * @param {string[]} pages  pages[i] is the text of page i+1
  * @returns {{page:number, text:string}[]}
  */
-export const chunkPages = (pages, { size = 1000, hardMax = 1400 } = {}) => {
+export const chunkPages = (pages, { size = 1000, hardMax = 1400, minLen = 10 } = {}) => {
   const chunks = [];
   pages.forEach((raw, i) => {
     const page = i + 1;
@@ -58,13 +58,13 @@ export const chunkPages = (pages, { size = 1000, hardMax = 1400 } = {}) => {
       .replace(/\n/g, ' ')
       .replace(/\u0000/g, '\n')
       .trim();
-    if (text.length < 15) return;
+    if (text.length < minLen) return;
 
     const sentences = text.split(/(?<=[.!?:])\s+|\n/).filter(Boolean);
     let buf = '';
     const flush = () => {
       const t = buf.trim();
-      if (t.length >= 15) chunks.push({ page, text: t });
+      if (t.length >= minLen) chunks.push({ page, text: t });
       buf = '';
     };
     for (let s of sentences) {
